@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>AI Voice Website</title>
+</head>
+<body>
+
+<h1>📞 Fake AI Call Simulator</h1>
+<button id="trigger-btn" onclick="triggerCall()">Trigger Fake Call</button>
+<div id="ringing-screen" style="display: none;">
+  <h2>📞 Ringing...</h2>
+  <p>AI Assistant calling</p>
+  <button onclick="pickupCall()">Pickup</button>
+  <button onclick="declineCall()">Decline</button>
+</div>
+<div id="call-screen" style="display: none;">
+  <h2>On Fake Call</h2>
+  <p id="call-duration">00:00</p>
+  <button onclick="endCall()">End Call</button>
+  <div id="conversation"></div>
+</div>
+
+<script>
+const triggerBtn = document.getElementById('trigger-btn');
+const ringingScreen = document.getElementById('ringing-screen');
+const callScreen = document.getElementById('call-screen');
+const conversation = document.getElementById('conversation');
+const callDuration = document.getElementById('call-duration');
+
+let callStartTime;
+let callTimer;
+let isOnCall = false;
+let isSpeaking = false;
+
+const recognition =
+  new (window.SpeechRecognition || window.webkitSpeechRecognition)();
+
+if (!recognition) {
+  alert("Speech recognition not supported in this browser.");
+} else {
+  recognition.lang = "en-US";
+  recognition.continuous = true;
+  recognition.interimResults = true;
+
+  recognition.onstart = () => {
+    console.log("Speech recognition started");
+  };
+
+  recognition.onerror = (event) => {
+    console.error("Speech recognition error:", event.error);
+    if (event.error === 'not-allowed') {
+      alert("Microphone access denied. Please allow microphone access and refresh the page.");
+    }
+    // Don't restart on errors to avoid permission dialogs
+  };
+
+  recognition.onend = () => {
+    console.log("Speech recognition ended");
+    if (isOnCall) {
+      recognition.start();
+    }
+  };
+}
+
+function triggerCall() {
+  triggerBtn.style.display = 'none';
+  ringingScreen.style.display = 'block';
+
+  console.log("Fake call triggered - ringing");
+}
+
+function pickupCall() {
+  ringingScreen.style.display = 'none';
+  callScreen.style.display = 'block';
+  isOnCall = true;
+
+  // Start call timer
+  callStartTime = Date.now();
+  callTimer = setInterval(updateCallDuration, 1000);
+
+  // User speaks first
+  startRecognition();
+
+  console.log("Call picked up - user speaks first");
+}
+
+function declineCall() {
+  ringingScreen.style.display = 'none';
+  triggerBtn.style.display = 'block';
+
+  console.log("Call declined");
+}
+
+function endCall() {
+  clearInterval(callTimer);
+  isOnCall = false;
+  recognition.stop();
+  speechSynthesis.cancel(); // Stop any ongoing TTS
+
+  // Reset conversation history
+  fetch("http://127.0.0.1:8000/reset", {
+    method: "POST"
+  });
+
+  callScreen.style.display = 'none';
+  triggerBtn.style.display = 'block';
+  conversation.innerHTML = '';
+  callDuration.textContent = '00:00';
+
+  console.log("Call ended");
+}
+
+function updateCallDuration() {
+  const elapsed = Math.floor((Date.now() - callStartTime) / 1000);
+  const minutes = Math.floor(elapsed / 60);
+  const seconds = elapsed % 60;
+  callDuration.textContent = `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+}
+
+async function aiIntroduction() {
+  // Get AI greeting
+  const res = await fetch("http://127.0.0.1:8000/talk", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "" }) // Empty to trigger intro
+  });
+
+  if (!res.ok) {
+    console.error("Intro request failed");
+    return;
+  }
+
+  const data = await res.json();
+  const aiText = data.reply;
+
+  // Display AI text
+  conversation.innerHTML += `<p><strong>AI:</strong> ${aiText}</p>`;
+
+  // Speak the intro using backend TTS
+  await speakText(aiText);
+  // Start recognition after intro
+  startRecognition();
+}
+
+async function speakText(text) {
+  try {
+    const res = await fetch("http://127.0.0.1:8000/speak", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: text })
+    });
+
+    if (!res.ok) {
+      console.error("Speak request failed:", res.status, res.statusText);
+      return;
+    }
+
+    const data = await res.json();
+    const audioBase64 = data.audio;
+    const audioData = Uint8Array.from(atob(audioBase64), c => c.charCodeAt(0));
+    const blob = new Blob([audioData], { type: 'audio/wav' });
+    const audioUrl = URL.createObjectURL(blob);
+    const audio = new Audio(audioUrl);
+
+    return new Promise((resolve) => {
+      audio.onended = () => {
+        URL.revokeObjectURL(audioUrl);
+        resolve();
+      };
+      audio.onerror = (error) => {
+        console.error("Audio playback error:", error);
+        URL.revokeObjectURL(audioUrl);
+        resolve();
+      };
+      audio.play();
+    });
+  } catch (error) {
+    console.error("Speak error:", error);
+  }
+}
+
+function startRecognition() {
+  recognition.start();
+}
+
+recognition.onresult = async (event) => {
+  if (!isOnCall || isSpeaking) return;
+  const lastResult = event.results[event.results.length - 1];
+  if (!lastResult.isFinal) return; // Only process final results
+  const userText = lastResult[0].transcript;
+  console.log("You:", userText);
+
+  // AI responds immediately
+  const res = await fetch("http://127.0.0.1:8000/talk", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: userText })
+  });
+
+  if (!res.ok) {
+    console.error("Talk request failed:", res.status, res.statusText);
+    return;
+  }
+
+  const data = await res.json();
+  console.log("AI response data:", data);
+  console.log("AI reply:", data.reply);
+
+  // Speak using backend TTS
+  isSpeaking = true;
+  await speakText(data.reply);
+  isSpeaking = false;
+
+  // Restart recognition after speaking
+  recognition.start();
+};
+</script>
+
+</body>
+</html>
